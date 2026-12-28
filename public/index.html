@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mapa de sinistros de trânsito — Santarém</title>
+  <link href="https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.css" rel="stylesheet">
+  <style>
+    :root { font-family: system-ui, sans-serif; color: #17212b; background: #f4f6f8; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    header { padding: 1rem 1.5rem; background: #123047; color: white; display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+    h1 { font-size: 1.2rem; margin: 0; }
+    a { color: inherit; }
+    main { padding: 1rem; }
+    .filters { display: flex; flex-wrap: wrap; gap: .7rem; align-items: end; margin-bottom: .8rem; }
+    label { display: grid; gap: .25rem; font-size: .85rem; }
+    input, select, button { font: inherit; padding: .5rem; border: 1px solid #aab6c0; border-radius: .35rem; background: white; }
+    button { cursor: pointer; }
+    .stats { margin-left: auto; font-weight: 600; }
+    #map { height: calc(100vh - 175px); min-height: 360px; border-radius: .5rem; overflow: hidden; }
+    .error { color: #9d2525; }
+  </style>
+</head>
+<body>
+  <header><h1>Sinistros de trânsito — Santarém, PA</h1><a href="/revisao.html">Abrir revisão</a></header>
+  <main>
+    <form class="filters" id="filters">
+      <label>De<input type="date" name="data_inicio"></label>
+      <label>Até<input type="date" name="data_fim"></label>
+      <label>Vítima<select name="vitima"><option value="">Todas</option><option value="nao">Não</option><option value="sim_nao_fatal">Sim, não fatal</option><option value="sim_fatal">Fatal</option><option value="nao_informado">Não informado</option></select></label>
+      <label>Dia da semana<select name="dia"><option value="">Todos</option><option>segunda-feira</option><option>terça-feira</option><option>quarta-feira</option><option>quinta-feira</option><option>sexta-feira</option><option>sábado</option><option>domingo</option></select></label>
+      <label>Exibição<select id="layer"><option value="heat">Mapa de calor</option><option value="points">Pontos</option></select></label>
+      <button type="submit">Filtrar</button>
+      <span class="stats" id="stats" aria-live="polite">Carregando…</span>
+    </form>
+    <p class="error" id="error" role="status"></p>
+    <div id="map" aria-label="Mapa de calor dos sinistros"></div>
+  </main>
+  <script src="https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.js"></script>
+  <script type="module">
+    const map = new maplibregl.Map({
+      container: "map",
+      style: "https://tiles.openfreemap.org/styles/bright",
+      center: [-54.7083, -2.4385],
+      zoom: 11,
+    });
+    map.addControl(new maplibregl.NavigationControl(), "top-right");
+    const form = document.querySelector("#filters");
+    let geojson = { type: "FeatureCollection", features: [] };
+
+    map.on("load", async () => {
+      map.addSource("sinistros", { type: "geojson", data: geojson });
+      map.addLayer({
+        id: "heatmap", type: "heatmap", source: "sinistros",
+        paint: {
+          "heatmap-weight": ["match", ["get", "vitima"], "sim_fatal", 1.8, "sim_nao_fatal", 1.2, 0.7],
+          "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 8, 0.6, 14, 2],
+          "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 8, 12, 14, 30],
+          "heatmap-opacity": 0.8,
+          "heatmap-color": ["interpolate", ["linear"], ["heatmap-density"], 0, "rgba(33,102,172,0)", 0.35, "#2b83ba", 0.65, "#fdae61", 1, "#d7191c"],
+        },
+      });
+      map.addLayer({
+        id: "points", type: "circle", source: "sinistros",
+        paint: { "circle-radius": 5, "circle-color": "#d7191c", "circle-stroke-width": 1, "circle-stroke-color": "#fff" },
+        layout: { visibility: "none" },
+      });
+      map.on("click", "points", (event) => {
+        const item = event.features?.[0]?.properties;
+        if (item) new maplibregl.Popup().setLngLat(event.lngLat).setHTML(
+          `<strong>BOAT ${escapeHtml(item.boat_nro)}</strong><br>${escapeHtml(item.data_sinistro)} — ${escapeHtml(item.local_raw)}`
+        ).addTo(map);
+      });
+      await loadData();
+    });
+
+    function escapeHtml(value) {
+      return String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+    }
+
+    async function loadData() {
+      const params = new URLSearchParams();
+      const values = new FormData(form);
+      for (const name of ["data_inicio", "data_fim", "vitima"]) if (values.get(name)) params.set(name, values.get(name));
+      const day = values.get("dia");
+      document.querySelector("#error").textContent = "";
+      try {
+        const response = await fetch(`/api/sinistros?${params}&format=geojson`);
+        if (!response.ok) throw new Error(`API respondeu HTTP ${response.status}`);
+        geojson = await response.json();
+        if (day) {
+          const data = await (await fetch(`/api/sinistros?${params}`)).json();
+          const allowed = new Set(data.filter((row) => row.dia_da_semana?.toLowerCase() === day).map((row) => row.boat_nro));
+          geojson.features = geojson.features.filter((feature) => allowed.has(feature.properties.boat_nro));
+        }
+        map.getSource("sinistros").setData(geojson);
+        document.querySelector("#stats").textContent = `${geojson.features.length} sinistros georreferenciados`;
+      } catch (error) {
+        document.querySelector("#error").textContent = `Não foi possível carregar os sinistros: ${error.message}`;
+        document.querySelector("#stats").textContent = "Dados indisponíveis";
+      }
+    }
+    form.addEventListener("submit", (event) => { event.preventDefault(); loadData(); });
+    document.querySelector("#layer").addEventListener("change", (event) => {
+      const points = event.target.value === "points";
+      map.setLayoutProperty("points", "visibility", points ? "visible" : "none");
+      map.setLayoutProperty("heatmap", "visibility", points ? "none" : "visible");
+    });
+  </script>
+</body>
+</html>

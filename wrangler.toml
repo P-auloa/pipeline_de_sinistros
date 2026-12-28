@@ -1,0 +1,15 @@
+name = "sinistros-online"
+pages_build_output_dir = "./public"
+compatibility_date = "2026-12-28"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "sinistros"
+database_id = "SUBSTITUA_PELO_ID_DO_D1"
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "sinistros-pdfs"
+
+# Configure GOOGLE_MAPS_API_KEY with `wrangler pages secret put GOOGLE_MAPS_API_KEY`.
+# Cloudflare Access policies must protect /revisao.html and the internal API routes.
