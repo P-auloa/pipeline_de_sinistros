@@ -96,7 +96,6 @@ function extractRow(line, header) {
 
 function normalizeAddress(value) {
   let address = value
-    // Corrige homoglifos gregos presentes no PDF (ex.: "Αν." -> "Av.")
     .replace(/\u0391/g, "A")
     .replace(/\u03BD/g, "v")
     .replace(/\bAV(?:\.|\b)/gi, "Avenida")
@@ -104,8 +103,8 @@ function normalizeAddress(value) {
     .replace(/\bR(?:\.|\b)(?=\s)/gi, "Rua")
     .replace(/\bROD(?:\.|\b)/gi, "Rodovia")
     .replace(/\bAL(?:\.|\b)/gi, "Alameda")
-    .replace(/\bESQ\.?(?=\s|$)|\bC\/(?=\s|$)/gi, "&")
-    .replace(/\s*[–—-]\s*com\s+/gi, " & ")
+    .replace(/\bESQ\.?(?=\s|$)|\bC\/(?=\s|$)/gi, "cruzamento")
+    .replace(/\s*[–—-]\s*com\s+/gi, " cruzamento ")
     .replace(/\s+/g, " ")
     .trim();
 
