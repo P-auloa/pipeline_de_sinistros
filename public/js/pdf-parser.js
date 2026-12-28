@@ -48,20 +48,57 @@ function extractRow(line, header) {
     })
     .filter(Boolean)
     .sort((a, b) => a.x - b.x);
+
   const values = Object.fromEntries(columns.map((column) => [column.field, []]));
+  const horaCol = columns.find((column) => column.field === "hora_sinistro");
+  const tecCol = columns.find((column) => column.field === "tecnico_responsavel");
+  const localCol = columns.find((column) => column.field === "local_raw");
 
   for (const part of line.parts) {
+    // Se o texto está entre HORA e TÉC RESP e não é um horário, pertence à coluna LOCAL
+    const isBetweenHoraAndTec =
+      horaCol &&
+      localCol &&
+      part.x > horaCol.x &&
+      (!tecCol || part.x < tecCol.x - 4);
+
+    if (isBetweenHoraAndTec) {
+      const isTime = /^\d{1,2}:\d{2}(?::\d{2})?$/.test(part.text);
+      if (isTime) {
+        values.hora_sinistro.push(part.text);
+      } else {
+        values.local_raw.push(part.text);
+      }
+      continue;
+    }
+
     const index = columns.findLastIndex((column) => column.x <= part.x);
     if (index >= 0) values[columns[index].field].push(part.text);
   }
-  const row = Object.fromEntries(
-    Object.entries(values).map(([field, parts]) => [field, parts.join(" ").replace(/\s+/g, " ").trim()]),
+
+  // Fallback: caso o pdf.js junte hora + endereço no mesmo item de texto
+  if (values.hora_sinistro.length > 0 && values.local_raw.length === 0) {
+    const joinedHora = values.hora_sinistro.join(" ").replace(/\s+/g, " ").trim();
+    const match = joinedHora.match(/^(\d{1,2}:\d{2}(?::\d{2})?)\s+(.+)$/);
+    if (match) {
+      values.hora_sinistro = [match[1]];
+      values.local_raw = [match[2]];
+    }
+  }
+
+  return Object.fromEntries(
+    Object.entries(values).map(([field, parts]) => [
+      field,
+      parts.join(" ").replace(/\s+/g, " ").trim(),
+    ]),
   );
-  return row;
 }
 
 function normalizeAddress(value) {
   let address = value
+    // Corrige homoglifos gregos presentes no PDF (ex.: "Αν." -> "Av.")
+    .replace(/\u0391/g, "A")
+    .replace(/\u03BD/g, "v")
     .replace(/\bAV(?:\.|\b)/gi, "Avenida")
     .replace(/\bTV(?:\.|\b)/gi, "Travessa")
     .replace(/\bR(?:\.|\b)(?=\s)/gi, "Rua")
@@ -71,6 +108,8 @@ function normalizeAddress(value) {
     .replace(/\s*[–—-]\s*com\s+/gi, " & ")
     .replace(/\s+/g, " ")
     .trim();
+
+  if (!address) return "";
   if (!/santar[eé]m\s*,?\s*pa\b/i.test(address)) {
     address = `${address}, Santarém, PA, Brasil`;
   } else if (!/brasil\b/i.test(address)) {
