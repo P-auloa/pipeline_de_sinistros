@@ -1,6 +1,9 @@
-import { json } from "./_utils.js";
+import { json, requireAuth } from "./_utils.js";
 
 export async function onRequestGet({ request, env }) {
+  const { response: authError } = await requireAuth(request, env);
+  if (authError) return authError;
+
   const key = new URL(request.url).searchParams.get("key");
   if (!key) {
     const result = await env.DB.prepare(

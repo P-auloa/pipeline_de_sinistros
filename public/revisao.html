@@ -60,6 +60,13 @@
       font-weight: 600;
     }
     .btn-primary:hover:not(:disabled) { background: #1a4566; }
+    .btn-danger {
+      background: #fff5f5;
+      color: #9d2525;
+      border-color: #d9a0a0;
+      font-weight: 500;
+    }
+    .btn-danger:hover:not(:disabled) { background: #fde8e8; }
 
     /* Tela de login */
     .login-overlay {
@@ -92,6 +99,53 @@
     .message { margin: .5rem 0 0; font-size: .9rem; }
     .error { color: #9d2525; }
     .success { color: #17643b; }
+
+    /* Console de logs */
+    .log-console-wrap {
+      margin-top: .75rem;
+      border: 1px solid #2b3844;
+      border-radius: .4rem;
+      overflow: hidden;
+      background: #141c24;
+    }
+    .log-console-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: .5rem;
+      padding: .35rem .65rem;
+      background: #1e2a35;
+      color: #c9d4de;
+      font-size: .78rem;
+      font-weight: 600;
+    }
+    .log-console-header button {
+      padding: .15rem .5rem;
+      font-size: .75rem;
+      background: transparent;
+      color: #c9d4de;
+      border-color: #465868;
+    }
+    .log-console-header button:hover:not(:disabled) { background: rgba(255, 255, 255, .1); }
+    .log-console {
+      height: 150px;
+      overflow-y: auto;
+      padding: .5rem .65rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: .78rem;
+      line-height: 1.45;
+      color: #dbe4ec;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .log-line { margin: 0; }
+    .log-time { color: #7f92a4; margin-right: .45rem; }
+    .log-info { color: #dbe4ec; }
+    .log-ok { color: #7ee787; }
+    .log-warn { color: #f2cc60; }
+    .log-error { color: #ff7b72; }
+    .log-muted { color: #7f92a4; }
+
     .preview-wrap { overflow: auto; max-height: 240px; margin-top: .75rem; }
     table { width: 100%; border-collapse: collapse; font-size: .85rem; }
     th, td { border-bottom: 1px solid #e2e7eb; padding: .4rem; text-align: left; }
@@ -190,8 +244,18 @@
         </label>
         <button id="preview-button" type="button">Analisar e pré-visualizar</button>
         <button id="upload-button" class="btn-primary" type="submit" disabled>Confirmar envio</button>
+        <button id="clear-data-button" class="btn-danger" type="button">Limpar dados</button>
       </form>
       <p id="upload-message" class="message" role="status" aria-live="polite"></p>
+      <div class="log-console-wrap">
+        <div class="log-console-header">
+          <span>Console de análise do PDF</span>
+          <button id="clear-logs-button" type="button">Limpar logs</button>
+        </div>
+        <div id="log-console" class="log-console" role="log" aria-live="polite">
+          <div class="log-line log-muted">Aguardando análise de PDF…</div>
+        </div>
+      </div>
       <div class="preview-wrap">
         <table>
           <thead id="preview-head"></thead>
@@ -351,13 +415,43 @@
       showLogin();
     });
 
+    const logConsole = document.querySelector("#log-console");
+    let logHasEntries = false;
+
+    function appendLog(text, level = "info") {
+      if (!logHasEntries) {
+        logConsole.replaceChildren();
+        logHasEntries = true;
+      }
+      const line = document.createElement("div");
+      line.className = `log-line log-${level}`;
+      const time = document.createElement("span");
+      time.className = "log-time";
+      time.textContent = `[${new Date().toLocaleTimeString("pt-BR")}]`;
+      line.append(time, document.createTextNode(text));
+      logConsole.append(line);
+      logConsole.scrollTop = logConsole.scrollHeight;
+    }
+
+    function clearLogs(placeholder = "Aguardando análise de PDF…") {
+      logHasEntries = false;
+      const line = document.createElement("div");
+      line.className = "log-line log-muted";
+      line.textContent = placeholder;
+      logConsole.replaceChildren(line);
+    }
+
+    document.querySelector("#clear-logs-button").addEventListener("click", () => clearLogs("Logs limpos."));
+
     document.querySelector("#preview-button").addEventListener("click", async () => {
       const file = document.querySelector("#pdf-file").files[0];
       if (!file) { message.className = "message error"; message.textContent = "Selecione um PDF."; return; }
-      message.className = "message"; message.textContent = "Lendo PDF…";
+      clearLogs();
+      message.className = "message";
+      message.textContent = "Lendo PDF…";
       document.querySelector("#upload-button").disabled = true;
       try {
-        const result = await parsePdfFile(file);
+        const result = await parsePdfFile(file, { onLog: appendLog });
         parsedRows = result.rows;
         document.querySelector("#preview-head").innerHTML = "<tr><th>BOAT</th><th>Data</th><th>Hora</th><th>Local</th><th>Vítima</th></tr>";
         document.querySelector("#preview-body").innerHTML = parsedRows.map((row) =>
@@ -369,6 +463,7 @@
         document.querySelector("#upload-button").disabled = false;
       } catch (error) {
         parsedRows = [];
+        appendLog(`Erro na análise: ${error.message}`, "error");
         message.className = "message error";
         message.textContent = error.message;
       }
@@ -384,20 +479,86 @@
       formData.set("enviado_por", document.querySelector("#sender").value);
       message.className = "message";
       message.textContent = "Enviando PDF e processando linhas…";
+      appendLog(`Enviando "${file.name}" com ${parsedRows.length} linha(s) para o servidor (R2 + geocodificação + D1)…`, "info");
       document.querySelector("#upload-button").disabled = true;
       try {
         const response = await apiFetch("/api/upload", { method: "POST", body: formData });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || `API respondeu HTTP ${response.status}`);
+        appendLog(
+          `Upload concluído: chave=${result.r2_key} | inseridas=${result.qtd_inserida}, atualizadas=${result.qtd_atualizada}, protegidas=${result.qtd_protegida_revisao_humana}, cache_hits=${result.cache_hits}, falhas=${result.falhas_geocodificacao}.`,
+          result.falhas_geocodificacao ? "warn" : "ok",
+        );
+        for (const item of result.detalhes_geocodificacao || []) {
+          const coords = item.lat !== null && item.lon !== null
+            ? `${item.lat.toFixed(6)}, ${item.lon.toFixed(6)}`
+            : "NULL";
+          const level = item.status === "sem_localizacao" ? "warn" : "ok";
+          appendLog(
+            `  [BOAT ${item.boat_nro}] ${item.provider}${item.cache_hit ? " (cache)" : ""} → ${coords} | status: ${item.status}`,
+            level,
+          );
+        }
         message.className = "message success";
         message.textContent = `${result.mensagem} ${result.qtd_linhas} linhas; ${result.qtd_protegida_revisao_humana} revisões protegidas.`;
         parsedRows = [];
         document.querySelector("#preview-body").replaceChildren();
         await Promise.all([loadFiles(), loadQueue()]);
       } catch (error) {
+        appendLog(`Falha no envio: ${error.message}`, "error");
         message.className = "message error";
         message.textContent = error.message;
         document.querySelector("#upload-button").disabled = false;
+      }
+    });
+
+    document.querySelector("#clear-data-button").addEventListener("click", async () => {
+      const confirmed = window.confirm(
+        "Isso apagará TODOS os dados do banco D1 (sinistros, log de revisões, registros de PDFs e cache de geocodificação) e os PDFs enviados no R2.\n\nDeseja continuar?",
+      );
+      if (!confirmed) return;
+
+      const btn = document.querySelector("#clear-data-button");
+      btn.disabled = true;
+      message.className = "message";
+      message.textContent = "Limpando dados de teste…";
+      appendLog("Solicitando limpeza completa (D1 + R2)…", "warn");
+      try {
+        const response = await apiFetch("/api/limpar", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ confirmar: true }),
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.error || `API respondeu HTTP ${response.status}`);
+
+        const r = result.removidos || {};
+        appendLog(
+          `Limpeza concluída: sinistros=${r.sinistros ?? 0}, log_revisoes=${r.log_revisoes ?? 0}, arquivos_r2=${r.arquivos_r2 ?? 0}, cache_geocoding=${r.cache_geocoding ?? 0}, objetos_r2=${r.objetos_r2 ?? 0}.`,
+          "ok",
+        );
+
+        parsedRows = [];
+        current = null;
+        marker.remove();
+        document.querySelector("#pdf-file").value = "";
+        document.querySelector("#preview-head").replaceChildren();
+        document.querySelector("#preview-body").replaceChildren();
+        document.querySelector("#upload-button").disabled = true;
+        document.querySelector("#review-form").hidden = true;
+        document.querySelector("#review-placeholder").hidden = false;
+        document.querySelector("#review-title").textContent = "Detalhes da localização";
+        document.querySelector("#review-message").textContent = "";
+
+        message.className = "message success";
+        message.textContent = "Dados limpos. Você já pode reenviar PDFs para testar novamente.";
+        await Promise.all([loadFiles(), loadQueue()]);
+      } catch (error) {
+        appendLog(`Falha ao limpar dados: ${error.message}`, "error");
+        message.className = "message error";
+        message.textContent = `Não foi possível limpar os dados: ${error.message}`;
+      } finally {
+        btn.disabled = false;
       }
     });
 

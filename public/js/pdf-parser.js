@@ -64,8 +64,12 @@ function extractRow(line, header) {
 
     if (isBetweenHoraAndTec) {
       const isTime = /^\d{1,2}:\d{2}(?::\d{2})?$/.test(part.text);
+      const mergedMatch = part.text.match(/^(\d{1,2}:\d{2}(?::\d{2})?)\s+(.+)$/);
       if (isTime) {
         values.hora_sinistro.push(part.text);
+      } else if (mergedMatch) {
+        values.hora_sinistro.push(mergedMatch[1]);
+        values.local_raw.push(mergedMatch[2]);
       } else {
         values.local_raw.push(part.text);
       }
@@ -96,15 +100,20 @@ function extractRow(line, header) {
 
 function normalizeAddress(value) {
   let address = value
+    // Corrige homoglifos gregos presentes no PDF (ex.: "Αν." -> "Av.")
     .replace(/\u0391/g, "A")
+    .replace(/\u03B1/g, "a")
     .replace(/\u03BD/g, "v")
     .replace(/\bAV(?:\.|\b)/gi, "Avenida")
     .replace(/\bTV(?:\.|\b)/gi, "Travessa")
     .replace(/\bR(?:\.|\b)(?=\s)/gi, "Rua")
     .replace(/\bROD(?:\.|\b)/gi, "Rodovia")
     .replace(/\bAL(?:\.|\b)/gi, "Alameda")
-    .replace(/\bESQ\.?(?=\s|$)|\bC\/(?=\s|$)/gi, "cruzamento")
+    .replace(/\bESQ\.?(?:\s+COM)?(?=\s|$)|\bC\/(?=\s|$)/gi, "cruzamento")
     .replace(/\s*[–—-]\s*com\s+/gi, " cruzamento ")
+    .replace(/\s*&\s*/g, " cruzamento ")
+    .replace(/(?:\bcruzamento\b\s*){2,}/gi, "cruzamento ")
+    .replace(/\s*,\s*/g, ", ")
     .replace(/\s+/g, " ")
     .trim();
 
@@ -151,17 +160,50 @@ function normalizeRow(row) {
   };
 }
 
-export function parsePdfTextPages(pages) {
+export function parsePdfTextPages(pages, { onLog } = {}) {
+  const emit = typeof onLog === "function" ? onLog : () => {};
   const rows = [];
-  for (const items of pages) {
+  let ignoredLines = 0;
+
+  for (let pageIndex = 0; pageIndex < pages.length; pageIndex++) {
+    const items = pages[pageIndex];
+    const pageNumber = pageIndex + 1;
     const lines = groupLines(items);
     const header = headerFor(lines);
-    if (!header) continue;
+    if (!header) {
+      emit(`Página ${pageNumber}/${pages.length}: ${items.length} itens, ${lines.length} linhas — cabeçalho BOAT/DATA/LOCAL não encontrado (página ignorada).`, "warn");
+      continue;
+    }
+
+    const mappedCols = Object.entries(HEADER_PATTERNS)
+      .filter(([, pattern]) => header.parts.some((part) => pattern.test(part.text)))
+      .map(([field]) => field);
+    emit(`Página ${pageNumber}/${pages.length}: cabeçalho detectado (${mappedCols.join(", ")}) — analisando ${lines.length} linhas.`, "info");
+
+    let pageMatched = 0;
+    let pageIgnored = 0;
     for (const line of lines) {
       if (line.y >= header.y) continue;
-      const parsed = normalizeRow(extractRow(line, header));
-      if (parsed) rows.push(parsed);
+      const extracted = extractRow(line, header);
+      const hadHomoglyph = /[\u0391\u03B1\u03BD]/.test(extracted.local_raw || "");
+      const parsed = normalizeRow(extracted);
+      if (parsed) {
+        pageMatched++;
+        rows.push(parsed);
+        if (hadHomoglyph) {
+          emit(`  [BOAT ${parsed.boat_nro}] Homoglifo grego corrigido: "${parsed.local_raw}" → "${parsed.local_normalizado}"`, "info");
+        }
+        const isIntersection = /\bcruzamento\b/i.test(parsed.local_normalizado);
+        emit(
+          `  [BOAT ${parsed.boat_nro}] ${parsed.data_sinistro} ${parsed.hora_sinistro} | ${parsed.local_normalizado || "(sem local)"}${isIntersection ? " [cruzamento]" : ""} | vítima: ${parsed.vitima}`,
+          parsed.local_raw ? "ok" : "warn",
+        );
+      } else {
+        pageIgnored++;
+      }
     }
+    ignoredLines += pageIgnored;
+    emit(`Página ${pageNumber}/${pages.length} concluída: ${pageMatched} registro(s) extraído(s), ${pageIgnored} linha(s) ignorada(s).`, "info");
   }
 
   const seen = new Set();
@@ -169,32 +211,50 @@ export function parsePdfTextPages(pages) {
   const warnings = [];
   for (const row of rows) {
     if (seen.has(row.boat_nro)) {
-      warnings.push(`Número BOAT duplicado ignorado: ${row.boat_nro}`);
+      const msg = `Número BOAT duplicado ignorado: ${row.boat_nro}`;
+      warnings.push(msg);
+      emit(msg, "warn");
       continue;
     }
     seen.add(row.boat_nro);
-    if (!row.local_raw) warnings.push(`Local ausente no BOAT ${row.boat_nro}`);
+    if (!row.local_raw) {
+      const msg = `Local ausente no BOAT ${row.boat_nro}`;
+      warnings.push(msg);
+      emit(msg, "warn");
+    }
     uniqueRows.push(row);
   }
-  return { rows: uniqueRows, warnings, pages: pages.length };
+  emit(
+    `Varredura finalizada: ${uniqueRows.length} BOAT(s) único(s) em ${pages.length} página(s), ${ignoredLines} linha(s) ignorada(s), ${warnings.length} aviso(s).`,
+    warnings.length ? "warn" : "ok",
+  );
+  return { rows: uniqueRows, warnings, pages: pages.length, ignoredLines };
 }
 
-export async function parsePdfFile(file) {
+export async function parsePdfFile(file, { onLog } = {}) {
+  const emit = typeof onLog === "function" ? onLog : () => {};
   if (!(file instanceof File) || file.type !== "application/pdf" || !file.name.toLowerCase().endsWith(".pdf")) {
     throw new Error("Selecione um arquivo PDF válido.");
   }
   if (file.size > 10 * 1024 * 1024) throw new Error("O PDF deve ter no máximo 10 MB.");
+  const sizeKb = (file.size / 1024).toFixed(1);
+  emit(`Abrindo arquivo "${file.name}" (${sizeKb} KB)…`, "info");
   const pdfjs = await getPdfJs();
+  emit(`Carregando PDF com pdf.js v${PDFJS_VERSION}…`, "info");
   const document = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+  emit(`PDF aberto com ${document.numPages} página(s). Iniciando extração de texto…`, "info");
   const pages = [];
 
   for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber++) {
     const page = await document.getPage(pageNumber);
-    pages.push((await page.getTextContent()).items);
+    const items = (await page.getTextContent()).items;
+    emit(`Texto extraído da página ${pageNumber}/${document.numPages} (${items.length} fragmento(s)).`, "info");
+    pages.push(items);
   }
 
-  const result = parsePdfTextPages(pages);
+  const result = parsePdfTextPages(pages, { onLog: emit });
   if (!result.rows.length) {
+    emit("Nenhuma linha válida reconhecida no PDF.", "error");
     throw new Error("Nenhuma linha reconhecida. Verifique se o PDF contém texto selecionável e cabeçalho BOAT, data e local.");
   }
   return result;

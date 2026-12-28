@@ -1,4 +1,4 @@
-import { json } from "./_utils.js";
+import { isValidCoordinates, json } from "./_utils.js";
 
 export async function onRequestGet({ request, env }) {
   const url = new URL(request.url);
@@ -31,10 +31,10 @@ export async function onRequestGet({ request, env }) {
 
   if (url.searchParams.get("format") === "geojson") {
     const features = rows
-      .filter((row) => Number.isFinite(row.latitude) && Number.isFinite(row.longitude))
+      .filter((row) => isValidCoordinates(row.latitude, row.longitude))
       .map((row) => ({
         type: "Feature",
-        geometry: { type: "Point", coordinates: [row.longitude, row.latitude] },
+        geometry: { type: "Point", coordinates: [Number(row.longitude), Number(row.latitude)] },
         properties: row,
       }));
     return json({ type: "FeatureCollection", features });

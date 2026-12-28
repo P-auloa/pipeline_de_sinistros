@@ -1,11 +1,13 @@
 import {
   cleanText,
   geocodeAddress,
+  isValidCoordinates,
   json,
   normalizeAddress,
   normalizeDate,
   normalizeTime,
   normalizeVictim,
+  requireAuth,
   sanitizeFilename,
 } from "./_utils.js";
 
@@ -33,6 +35,9 @@ function normalizeRow(input) {
 }
 
 export async function onRequestPost({ request, env }) {
+  const { response: authError } = await requireAuth(request, env);
+  if (authError) return authError;
+
   let form;
   try {
     form = await request.formData();
@@ -102,15 +107,23 @@ export async function onRequestPost({ request, env }) {
     try {
       const { result, cacheHit } = await geocodeAddress(env.DB, row.address, env);
       if (cacheHit) geocoding.cache_hits++;
+      const hasCoords = isValidCoordinates(result?.lat, result?.lon);
       geocodedRows.push({
         ...row,
-        geo: result,
-        status: Number.isFinite(result.lat) && Number.isFinite(result.lon) ? "pendente" : "sem_localizacao",
+        cacheHit,
+        geo: {
+          lat: hasCoords ? Number(result.lat) : null,
+          lon: hasCoords ? Number(result.lon) : null,
+          precision: hasCoords ? (result.precision ?? null) : null,
+          provider: result?.provider ?? "NOT_FOUND",
+        },
+        status: hasCoords ? "pendente" : "sem_localizacao",
       });
     } catch {
       geocoding.falhas++;
       geocodedRows.push({
         ...row,
+        cacheHit: false,
         geo: { lat: null, lon: null, precision: null, provider: "ERROR" },
         status: "sem_localizacao",
       });
@@ -181,6 +194,16 @@ export async function onRequestPost({ request, env }) {
       qtd_protegida_revisao_humana: protectedRows,
       cache_hits: geocoding.cache_hits,
       falhas_geocodificacao: geocoding.falhas,
+      detalhes_geocodificacao: geocodedRows.map((row) => ({
+        boat_nro: row.boat,
+        local_normalizado: row.address,
+        provider: row.geo.provider,
+        precisao: row.geo.precision,
+        status: humanReviewed.has(row.boat) ? "protegido_revisao_humana" : row.status,
+        cache_hit: row.cacheHit,
+        lat: row.geo.lat,
+        lon: row.geo.lon,
+      })),
     },
     201,
   );
