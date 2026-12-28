@@ -4,12 +4,12 @@ compatibility_date = "2026-12-28"
 
 [[d1_databases]]
 binding = "DB"
-database_name = "sinistros"
-database_id = "SUBSTITUA_PELO_ID_DO_D1"
+database_name = "pipeline_sinistros_db"
+database_id = "7b78a378-c541-46c7-a1f0-1b4eb00ba5a1"
 
 [[r2_buckets]]
 binding = "BUCKET"
-bucket_name = "sinistros-pdfs"
+bucket_name = "pipeline-sinistros-pdfs"
 
 # Configure GOOGLE_MAPS_API_KEY with `wrangler pages secret put GOOGLE_MAPS_API_KEY`.
 # Cloudflare Access policies must protect /revisao.html and the internal API routes.
