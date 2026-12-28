@@ -1,55 +1,58 @@
-﻿================================================================================
+================================================================================
 SPEC-DRIVEN DEVELOPMENT (SDD)
-Projeto: Pipeline de Engenharia de Dados — Sinistros de Trânsito (BOAT)
-Versão: 1.0.0
-Data: 2026-12-22
+Projeto: Sistema Online de Sinistros de Trânsito (BOAT) — Cloudflare Native
+Versão: 2.0.0
+Data: 2026-12-28
 Localização Padrão: Santarém, Pará, Brasil
 Status: Pronto para Implementação
 ================================================================================
 
-
 1. VISÃO GERAL E OBJETIVO
 --------------------------------------------------------------------------------
-Construir uma aplicação de engenharia de dados enxuta, idempotente e compatível
-com free tier para:
-  a) Ingerir mensalmente (ou sob demanda) arquivos PDF digitais nativos com
-     tabelas de layout fixo (~100 linhas/mês).
-  b) Persistir e limpar os dados em DuckDB utilizando arquitetura Medalhão
-     (Bronze -> Silver -> Gold) com Parquet como formato intermediário.
-  c) Normalizar endereços brasileiros e geocodificá-los com cache persistente.
-  d) Disponibilizar interface web interna para revisão humana (Human-in-the-Loop)
+Construir uma aplicação web 100% online, enxuta, idempotente e compatível com
+free tier da Cloudflare (Pages + Pages Functions + D1 + R2) para:
+  a) Permitir o upload mensal (ou sob demanda) de arquivos PDF digitais nativos
+     com tabelas de layout fixo (~100 linhas/mês) diretamente na aba de revisão.
+  b) Arquivar os PDFs originais no Cloudflare R2 com deduplicação por SHA-256.
+  c) Extrair, normalizar e exibir uma prévia das linhas do PDF no navegador
+     (`pdf.js`) antes de confirmar o envio.
+  d) Persistir registros, histórico de uploads e cache de geocodificação no
+     Cloudflare D1 (SQLite), sem depender de servidor Python local.
+  e) Disponibilizar interface web interna para revisão humana (Human-in-the-Loop)
      com marcador arrastável no mapa, sem jamais sobrescrever revisões manuais
-     em cargas futuras.
-  e) Exibir um mapa de calor (heatmap) interativo dos sinistros, inicialmente
+     em uploads futuros.
+  f) Exibir um mapa de calor (heatmap) interativo dos sinistros, inicialmente
      restrito à equipe interna e preparado para publicação futura.
-
-
 
 
 2. REQUISITOS FUNCIONAIS (RF)
 --------------------------------------------------------------------------------
-[RF-01] Ingestão Idempotente de PDFs
-  - Ler todos os arquivos `*.pdf` de `data/01_bronze/pdfs_entrada/`.
-  - Calcular hash SHA-256 de cada arquivo e ignorar arquivos já processados
-    em `bronze.arquivos_ingeridos`.
-  - Extrair tabelas de todas as páginas via `pdfplumber` e salvar cópia bruta
-    em Parquet (`data/01_bronze/parquet_bruto/`) e em `bronze.sinistros_raw`.
+[RF-01] Upload de PDF e Armazenamento no Cloudflare R2
+  - A aba `public/revisao.html` deve conter uma seção de upload (seleção ou
+    arrastar/soltar) de arquivos `*.pdf` (limite: 10 MB, validação de MIME).
+  - O navegador (`public/js/pdf-parser.js` com `pdf.js`) extrai as linhas da
+    tabela e exibe uma prévia em tabela com contagem e avisos de validação.
+  - Ao confirmar, envia `multipart/form-data` (arquivo PDF bruto + JSON das
+    linhas) para `POST /api/upload`.
+  - O backend calcula SHA-256 via Web Crypto API (`crypto.subtle.digest`).
+    Se o hash já existir em `arquivos_r2`, retorna `409 Conflict`.
+  - Grava o PDF bruto no bucket R2 (`env.BUCKET`) em:
+    `pdfs/YYYY/MM/<nome_sanitizado>.pdf`.
+  - Disponibiliza listagem e download/conferência do PDF original via
+    `GET /api/arquivos` e `GET /api/arquivos?key=...`.
 
-
-[RF-02] Limpeza e Padronização (Camada Silver)
+[RF-02] Limpeza e Padronização
   - Chave primária lógica: `boat_nro` (normalizada, sem espaços excedentes).
   - Colunas obrigatórias do PDF:
-    * Boat nro -> `boat_nro` (VARCHAR/TEXT PK)
-    * Dia da semana -> `dia_da_semana` (VARCHAR/TEXT)
-    * Data -> `data_sinistro` (DATE / ISO-8601 'YYYY-MM-DD')
-    * Hora -> `hora_sinistro` (TIME / 'HH:MM')
-    * Local -> `local_raw` e `local_normalizado` (VARCHAR/TEXT)
-    * Técnico responsável -> `tecnico_responsavel` (VARCHAR/TEXT)
-    * Vítima -> `vitima` (enum estrito: 'nao', 'sim_nao_fatal', 'sim_fatal',
+    * Boat nro -> `boat_nro` (TEXT PK)
+    * Dia da semana -> `dia_da_semana` (TEXT)
+    * Data -> `data_sinistro` (ISO-8601 'YYYY-MM-DD')
+    * Hora -> `hora_sinistro` ('HH:MM')
+    * Local -> `local_raw` e `local_normalizado` (TEXT)
+    * Técnico responsável -> `tecnico_responsavel` (TEXT)
+    * Vítima -> `vitima` (enum via CHECK: 'nao', 'sim_nao_fatal', 'sim_fatal',
       'nao_informado')
-  - Valores inesperados em `vítima` devem ser mapeados para 'nao_informado'
-    (nunca quebrar o pipeline).
-
+  - Valores inesperados em `vítima` devem ser mapeados para 'nao_informado'.
 
 [RF-03] Normalização de Endereços
   - Não depender de API de CEP (Correios/ViaCEP), pois os registros de trânsito
@@ -64,22 +67,20 @@ com free tier para:
   - Remover espaços duplicados e anexar sufixo padrão:
     ", Santarém, PA, Brasil" (caso não esteja presente).
 
-
-[RF-04] Geocodificação com Cache Persistente
-  - Consultar primeiro `silver.cache_geocoding` usando `local_normalizado`.
+[RF-04] Geocodificação com Cache Persistente no D1
+  - Consultar primeiro a tabela `cache_geocoding` no D1 usando
+    `local_normalizado`.
   - Somente em cache miss chamar API externa:
-    * Primário (se configurado): Google Maps Geocoding API (`GOOGLE_MAPS_API_KEY`).
+    * Primário (se configurado): Google Maps Geocoding API
+      (`env.GOOGLE_MAPS_API_KEY`).
     * Fallback gratuito (sem cartão): Nominatim (OpenStreetMap), respeitando
       rate limit de 1 req/s e `User-Agent` identificável.
   - Gravar inclusive resultados `'NOT_FOUND'` no cache para evitar rechamadas.
 
-
-[RF-05] Sincronização Protegida com Cloudflare D1 (SQLite)
-  - Gerar lote SQL (`upsert_d1.sql`) via `etl/04_sync_d1.py`.
-  - Regra de ouro: `ON CONFLICT(boat_nro) DO UPDATE` usando `CASE` para
-    proteger `lat_final`, `lon_final` e `status_revisao` sempre que
+[RF-05] Upsert Protegido no Cloudflare D1
+  - Regra de ouro: `INSERT ... ON CONFLICT(boat_nro) DO UPDATE` usando `CASE`
+    para proteger `lat_final`, `lon_final` e `status_revisao` sempre que
     `revisado_por_humano = 1`.
-
 
 [RF-06] Fila de Revisão Manual (Human-in-the-Loop)
   - Endpoint `GET /api/sinistros` com filtros (`data_inicio`, `data_fim`,
@@ -87,165 +88,138 @@ com free tier para:
   - Endpoint `PATCH /api/sinistros/:boat` para salvar `lat_final`, `lon_final`,
     `observacao_revisao` e `revisado_por`.
   - Registrar histórico de coordenadas anteriores e novas em `log_revisoes`.
-  - Interface `public/revisao.html` com lista lateral e pino arrastável no mapa.
-
+  - Interface `public/revisao.html` com lista lateral, histórico de PDFs no R2
+    (com link de download) e pino arrastável no mapa.
 
 [RF-07] Visualização em Mapa de Calor (Gold)
   - Interface `public/index.html` com mapa de calor interativo (heatmap),
     alternância entre calor e pontos, filtros por período, dia da semana e
     tipo de vítima, além de contadores resumidos.
-  - Exportação opcional em GeoJSON (`data/03_gold/sinistros_mapa.geojson`).
-
-
 
 
 3. REQUISITOS NÃO FUNCIONAIS (RNF)
 --------------------------------------------------------------------------------
 [RNF-01] Custo Inicial: Free Tier (US$ 0,00/mês) para volume de ~100 linhas/mês.
-[RNF-02] Idempotência: Reexecutar qualquer etapa do ETL não pode duplicar dados
-         nem sobrescrever revisões humanas.
-[RNF-03] Segurança e Acesso:
-  - Área interna protegida via Cloudflare Access (Zero Trust) ou autenticação
-    simples antes de liberar `/revisao.html` e `PATCH /api/sinistros/:boat`.
-  - Queries 100% parametrizadas no Cloudflare D1 (sem SQL injection).
-  - Nenhum segredo ou PDF bruto versionado no Git (`.gitignore`).
-[RNF-04] Compatibilidade Tecnológica:
+[RNF-02] Zero Servidor Python: Todo o runtime online roda em Cloudflare Pages
+         + Pages Functions (ES Modules) + D1 + R2.
+[RNF-03] Idempotência: Reenviar o mesmo PDF retorna `409 Conflict` (via hash
+         SHA-256) e reprocessar linhas existentes nunca duplica registros nem
+         sobrescreve revisões humanas.
+[RNF-04] Segurança e Acesso:
+  - Área interna protegida via Cloudflare Access (Zero Trust) antes de liberar
+    `/revisao.html`, `POST /api/upload`, `GET /api/arquivos` e
+    `PATCH /api/sinistros/:boat`.
+  - Queries 100% parametrizadas no Cloudflare D1 (`.bind(...)`).
+  - Chaves de API (`GOOGLE_MAPS_API_KEY`) apenas em Secrets/Vars do Cloudflare,
+    nunca expostas em `public/`.
+[RNF-05] Compatibilidade Tecnológica:
   - PROIBIDO usar `google.maps.visualization.HeatmapLayer` (descontinuada pelo
     Google em 2025/2026).
   - Usar MapLibre GL JS (heatmap nativo, gratuito e sem restrição contratual
-    para persistir coordenadas) ou desacoplar via GeoJSON para futura troca
-    (ex.: Google Maps + deck.gl).
-[RNF-05] Observabilidade: Logs claros no terminal em cada etapa do ETL com
-         contagem de arquivos lidos, linhas inseridas, cache hits e falhas.
-
-
+    para persistir coordenadas), mantendo saída desacoplada em GeoJSON.
+[RNF-06] Observabilidade: Retornos JSON claros em cada endpoint (qtd inserida,
+         qtd ignorada/protegida, cache hits, falhas de geocodificação e chave R2).
 
 
 4. ARQUITETURA E ESTRUTURA DE ARQUIVOS
 --------------------------------------------------------------------------------
-sinistros-pipeline/
-├── data/
-│   ├── 01_bronze/
-│   │   ├── pdfs_entrada/
-│   │   └── parquet_bruto/
-│   ├── 02_silver/
-│   │   └── sinistros.duckdb
-│   └── 03_gold/
-│       └── sinistros_mapa.geojson
-├── etl/
-│   ├── 01_ingest_pdf.py
-│   ├── 02_clean_duckdb.py
-│   ├── 03_geocode.py
-│   └── 04_sync_d1.py
+sinistros-online/
 ├── sql/
-│   ├── duckdb_schema.sql
-│   └── d1_schema.sql
+│   └── d1_schema.sql              # sinistros, log_revisoes, arquivos_r2, cache_geocoding
 ├── functions/
 │   └── api/
-│       ├── sinistros.js
-│       └── sinistros/[boat].js
+│       ├── sinistros.js           # GET (filtros) para mapa e fila de revisão
+│       ├── sinistros/[boat].js    # PATCH (pino arrastável + aprovação)
+│       ├── upload.js              # POST multipart: valida, salva no R2, geocodifica, D1
+│       └── arquivos.js            # GET lista PDFs / GET ?key=... download do R2
 ├── public/
-│   ├── index.html
-│   └── revisao.html
-├── wrangler.toml
+│   ├── index.html                 # Mapa de calor (MapLibre GL JS)
+│   ├── revisao.html               # Upload PDF + histórico R2 + revisão manual
+│   └── js/
+│       └── pdf-parser.js          # Parser do layout fixo usando pdf.js
+├── wrangler.toml                  # Bindings: DB (D1) e BUCKET (R2)
 ├── .env.example
-├── .gitignore
-└── requirements.txt
+└── .gitignore
 
 
-
-
-5. CONTRATO DE DADOS (SCHEMAS)
+5. CONTRATO DE DADOS (CLOUDFLARE D1 & R2)
 --------------------------------------------------------------------------------
-5.1 DuckDB (`sql/duckdb_schema.sql`)
-  - bronze.arquivos_ingeridos (arquivo_nome PK, hash_sha256, mes_referencia,
-    qtd_linhas, ingerido_em)
-  - bronze.sinistros_raw (arquivo_origem, pagina, boat_nro_raw,
-    dia_da_semana_raw, data_raw, hora_raw, local_raw, tecnico_raw, vitima_raw,
-    ingested_at)
-  - silver.tipo_vitima ENUM ('nao', 'sim_nao_fatal', 'sim_fatal', 'nao_informado')
-  - silver.cache_geocoding (local_normalizado PK, lat, lon, endereco_formatado,
-    precisao, provider, consultado_em)
-  - silver.sinistros (boat_nro PK, dia_da_semana, data_sinistro, hora_sinistro,
-    local_raw, local_normalizado, tecnico_responsavel, vitima, lat_auto,
-    lon_auto, precisao_auto, geocoding_source, arquivo_origem, atualizado_em)
-  - gold.sinistros_mapa VIEW (registros com lat_auto e lon_auto não nulos)
+5.1 Cloudflare R2 (`BUCKET`)
+  - Bucket: `sinistros-pdfs`
+  - Padrão de chave: `pdfs/YYYY/MM/<nome_sanitizado>.pdf`
+  - `httpMetadata.contentType`: `application/pdf`
 
-
-5.2 Cloudflare D1 / SQLite (`sql/d1_schema.sql`)
-  - sinistros (boat_nro PK, dia_da_semana, data_sinistro, hora_sinistro,
+5.2 Cloudflare D1 (`sql/d1_schema.sql`)
+  - `sinistros` (boat_nro PK, dia_da_semana, data_sinistro, hora_sinistro,
     tecnico_responsavel, vitima, local_raw, local_normalizado, lat_auto,
     lon_auto, precisao_auto, geocoding_provider, lat_final, lon_final,
     status_revisao, revisado_por_humano, revisado_por, observacao_revisao,
     revisado_em, arquivo_origem, criado_em, atualizado_em)
-  - log_revisoes (id PK AUTOINCREMENT, boat_nro FK, lat_anterior, lon_anterior,
+  - `log_revisoes` (id PK AUTOINCREMENT, boat_nro FK, lat_anterior, lon_anterior,
     lat_nova, lon_nova, revisado_por, criado_em)
-
-
+  - `arquivos_r2` (id PK AUTOINCREMENT, r2_key UNIQUE, arquivo_nome,
+    hash_sha256 UNIQUE, tamanho_bytes, qtd_linhas, enviado_por, enviado_em)
+  - `cache_geocoding` (local_normalizado PK, lat, lon, endereco_formatado,
+    precisao, provider, consultado_em)
 
 
 6. CONTRATO DA API REST (CLOUDFLARE PAGES FUNCTIONS)
 --------------------------------------------------------------------------------
-6.1 GET /api/sinistros
-  Query Params opcionais:
-    - data_inicio (YYYY-MM-DD)
-    - data_fim    (YYYY-MM-DD)
-    - vitima      (nao | sim_nao_fatal | sim_fatal | nao_informado)
-    - status_revisao (pendente | aprovado | sem_localizacao)
-    - format      (json | geojson) — default: json
-  Resposta 200 OK:
-    - Array de objetos JSON ou FeatureCollection GeoJSON (RFC 7946).
+6.1 POST /api/upload
+  - Content-Type: `multipart/form-data`
+  - Campos: `file` (PDF até 10 MB), `linhas` (JSON array normalizado pelo
+    `pdf-parser.js`), `enviado_por` (opcional).
+  - Respostas:
+    * `201 Created`: arquivo salvo no R2, registros upsertados no D1.
+    * `400 Bad Request`: tipo inválido, arquivo > 10 MB ou JSON malformado.
+    * `409 Conflict`: PDF com mesmo `hash_sha256` já registrado em `arquivos_r2`.
 
+6.2 GET /api/arquivos
+  - Sem `?key`: retorna lista JSON de PDFs armazenados em `arquivos_r2`.
+  - Com `?key=...`: faz stream do PDF direto de `env.BUCKET` com
+    `Content-Type: application/pdf`.
 
-6.2 PATCH /api/sinistros/:boat
-  Body JSON:
-    {
-      "lat_final": -2.44306,
-      "lon_final": -54.70833,
-      "observacao_revisao": "Ajustado para a esquina correta",
-      "revisado_por": "usuario@dominio.gov.br"
-    }
-  Regras de validação:
-    - `lat_final` deve estar entre -90 e 90.
-    - `lon_final` deve estar entre -180 e 180.
-  Efeitos colaterais:
-    - Inserir registro em `log_revisoes` com valores anteriores e novos.
-    - Atualizar `status_revisao = 'aprovado'`, `revisado_por_humano = 1`,
-      `revisado_em = datetime('now')`.
-  Resposta 200 OK: registro atualizado.
+6.3 GET /api/sinistros
+  - Query Params opcionais: `data_inicio`, `data_fim`, `vitima`,
+    `status_revisao`, `format` (`json` | `geojson`).
+  - Resposta `200 OK`: JSON array ou FeatureCollection GeoJSON (RFC 7946).
 
-
+6.4 PATCH /api/sinistros/:boat
+  - Body JSON: `{ lat_final, lon_final, observacao_revisao, revisado_por }`
+  - Validações: `-90 <= lat_final <= 90` e `-180 <= lon_final <= 180`.
+  - Efeitos: grava histórico em `log_revisoes`, atualiza `status_revisao =
+    'aprovado'`, `revisado_por_humano = 1`, `revisado_em = datetime('now')`.
 
 
 7. CRITÉRIOS DE ACEITAÇÃO (DEFINITION OF DONE)
 --------------------------------------------------------------------------------
-[ ] CA-01: Ingerir o mesmo PDF duas vezes mantém a mesma quantidade de linhas em
-           `bronze.sinistros_raw` e `silver.sinistros`.
-[ ] CA-02: Endereços com abreviações ("AV.", "TV.", "ESQ.") são expandidos e
+[ ] CA-01: Enviar um PDF na aba `revisao.html` exibe prévia correta das linhas
+           antes da confirmação e salva o arquivo original no R2.
+[ ] CA-02: Reenviar o mesmo PDF retorna `409 Conflict` e não duplica registros
+           nem arquivos no R2.
+[ ] CA-03: Endereços com abreviações ("AV.", "TV.", "ESQ.") são expandidos e
            recebem sufixo de Santarém, PA, Brasil antes da geocodificação.
-[ ] CA-03: Reexecutar `03_geocode.py` com os mesmos endereços realiza 0 chamadas
-           externas (100% cache hit).
-[ ] CA-04: Aprovar um ajuste manual em `revisao.html` e depois reexecutar
-           `04_sync_d1.py` NÃO altera `lat_final`, `lon_final` nem
-           `status_revisao` daquele `boat_nro`.
-[ ] CA-05: `index.html` renderiza o mapa de calor com filtros funcionais sem
+[ ] CA-04: Endereços repetidos utilizam `cache_geocoding` no D1 (0 chamadas
+           externas extras).
+[ ] CA-05: Aprovar um ajuste manual em `revisao.html` e depois enviar uma nova
+           planilha contendo o mesmo `boat_nro` NÃO altera `lat_final`,
+           `lon_final` nem `status_revisao`.
+[ ] CA-06: `index.html` renderiza o mapa de calor com filtros funcionais sem
            dependência de APIs descontinuadas.
-
-
 
 
 8. PLANO DE EXECUÇÃO EM FASES
 --------------------------------------------------------------------------------
-Fase 1 — Fundação:
-  Criar estrutura de pastas, `.gitignore`, `requirements.txt`, `.env.example`,
-  `wrangler.toml`, `sql/duckdb_schema.sql` e `sql/d1_schema.sql`.
-Fase 2 — Pipeline ETL Local:
-  Implementar `01_ingest_pdf.py`, `02_clean_duckdb.py`, `03_geocode.py` e
-  `04_sync_d1.py` com validação em PDF real/exemplo.
-Fase 3 — Backend Cloudflare:
-  Criar banco D1, aplicar `d1_schema.sql` e implementar `functions/api/*`.
+Fase 1 — Infraestrutura Cloudflare:
+  Criar banco D1, bucket R2, `wrangler.toml`, `sql/d1_schema.sql` e aplicar
+  o schema localmente/remoto.
+Fase 2 — Parser PDF no Browser:
+  Implementar `public/js/pdf-parser.js` com `pdf.js` e testar com PDF real.
+Fase 3 — Backend (Pages Functions):
+  Implementar `upload.js`, `arquivos.js`, `sinistros.js` e `[boat].js`.
 Fase 4 — Frontend Web:
-  Construir `public/index.html` (heatmap) e `public/revisao.html` (revisão).
+  Construir `public/index.html` (heatmap) e `public/revisao.html` (upload +
+  histórico R2 + revisão com pino arrastável).
 Fase 5 — Deploy & Segurança:
   Publicar no Cloudflare Pages e ativar Cloudflare Access na rota interna.
 ================================================================================
